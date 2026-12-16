@@ -27,7 +27,8 @@ jobs:
           - { host: linux-x64, os: ubuntu-24.04, library: sable-llvm.so }
           - { host: linux-arm64, os: ubuntu-24.04-arm, library: sable-llvm.so }
           - { host: osx-arm64, os: macos-15, library: sable-llvm.dylib }
-          - { host: win-x64, os: windows-2025, library: sable-llvm.dll }
+          # 2025's image has a Visual Studio whose C++ library wants a newer clang than the image's.
+          - { host: win-x64, os: windows-2022, library: sable-llvm.dll }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 355
     defaults:
