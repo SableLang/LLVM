@@ -19,6 +19,8 @@ archive-*)
         grep -v 'Not found in archive\|Exiting with failure status' "$file.log" >&2 && exit 1
         true
     } ;;
+# zstd's tests have symbolic links, which Windows' tar can't make.
+source-zstd) tar -xf "$file" -C "$to" --strip-components=1 --exclude='*/tests/*' ;;
 *) tar -xf "$file" -C "$to" --strip-components=1 ;;
 esac
 rm -f "$file"
