@@ -1,0 +1,9 @@
+# What the library is made of: name, SHA-256, address. llvm is the version all
+# hosts' libraries have; a change of it changes the five lines below it too.
+llvm 23.1.5
+archive-linux-x64 c3107384835f788768f614db610e87fba7077f125ca950eb02a78bab0a308065 https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.5/LLVM-23.1.5-Linux-X64.tar.zst
+archive-linux-arm64 830ceb70edf63849ce66e97bf85310a3bf2bdd04c860a9f2fa4ef1560e290cef https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.5/LLVM-23.1.5-Linux-ARM64.tar.zst
+archive-win-x64 b2be33385ddc86e83511417a060de927ae8b09d1f3017cc3cdce5c73cd5029d7 https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.5/clang+llvm-23.1.5-x86_64-pc-windows-msvc.tar.zst
+source-llvm fb50b1eac93ddeb3aa8dab4cfe324dff74f4a9c2bdee6160c9e36188f8d06a6e https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.5/llvm-project-23.1.5.src.tar.xz
+source-zlib 02dd159783677a749c04adbdd02b55b8a2bcc7e054f51b76b549199a916ad584 https://github.com/madler/zlib/releases/download/v1.4/zlib-1.4.tar.gz
+source-zstd 2ba599ae2a257976278e7e71e998433a387bfd18aa7b78678229fd5d84f5e9b8 https://github.com/facebook/zstd/releases/download/v1.6.0/zstd-1.6.0.tar.gz

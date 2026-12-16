@@ -1,0 +1,133 @@
+name: Build
+
+# The library for every host, on each push and pull request; a tag 'v<LLVM's
+# version>-<number>' also releases the four, with their checksums and GitHub's
+# attestations of where they were made.
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: ${{ matrix.host }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { host: linux-x64, os: ubuntu-24.04, library: sable-llvm.so }
+          - { host: linux-arm64, os: ubuntu-24.04-arm, library: sable-llvm.so }
+          - { host: osx-arm64, os: macos-15, library: sable-llvm.dylib }
+          - { host: win-x64, os: windows-2025, library: sable-llvm.dll }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 355
+    defaults:
+      run:
+        shell: bash
+    env:
+      # The oldest macOS that Sable builds for.
+      MACOSX_DEPLOYMENT_TARGET: ${{ matrix.host == 'osx-arm64' && '13.0' || '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Tools (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy clang lld zstd
+      - name: Tools (macOS)
+        if: runner.os == 'macOS'
+        run: command -v ninja || brew install ninja
+      - name: Versions
+        run: |
+          df -h .
+          clang --version
+          echo "LLVM_VERSION=$(sed -n 's/^llvm //p' pins.txt)" >> "$GITHUB_ENV"
+      - name: zlib and zstd
+        run: ./compression.sh
+
+      - name: LLVM's archive
+        if: matrix.host != 'osx-arm64'
+        run: ./fetch.sh archive-${{ matrix.host }} out/llvm
+
+      # Built once for a version and a recipe, and kept: it takes an hour or more.
+      - name: LLVM built before
+        id: built
+        if: matrix.host == 'osx-arm64'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: out/llvm
+          key: llvm-${{ matrix.host }}-${{ hashFiles('pins.txt', 'build-llvm.sh', 'compression.sh') }}
+      - name: Build LLVM
+        if: matrix.host == 'osx-arm64' && steps.built.outputs.cache-hit != 'true'
+        run: ./build-llvm.sh
+      - name: Keep LLVM
+        if: matrix.host == 'osx-arm64' && steps.built.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: out/llvm
+          key: llvm-${{ matrix.host }}-${{ hashFiles('pins.txt', 'build-llvm.sh', 'compression.sh') }}
+
+      - name: Link
+        run: ./link.sh
+      - name: Check
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then export SDKROOT=$(xcrun --show-sdk-path); fi
+          if [ "$RUNNER_OS" = Linux ]; then libraries=-ldl; fi
+          clang -w -D_CRT_SECURE_NO_WARNINGS -o out/check.exe check.c ${libraries:-}
+          ./out/check.exe "out/${{ matrix.library }}" "$LLVM_VERSION"
+      - name: What it asks of the system
+        run: |
+          case $RUNNER_OS in
+          Linux) ldd out/sable-llvm.so; objdump -T out/sable-llvm.so | grep -oE 'GLIBC_[0-9.]+' | sort -uV | tail -1 ;;
+          macOS) otool -L out/sable-llvm.dylib; otool -l out/sable-llvm.dylib | grep -A4 LC_BUILD_VERSION ;;
+          Windows) llvm-readobj --coff-imports out/sable-llvm.dll | grep -E '^ *Name:' ;;
+          esac
+      - name: Pack
+        run: ./package.sh ${{ matrix.host }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sable-llvm-${{ matrix.host }}
+          path: out/sable-llvm-*.tar.xz
+          if-no-files-found: error
+          compression-level: 0
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: out
+          merge-multiple: true
+      - name: The tag is for the pinned version, and all four are there
+        run: |
+          version=$(sed -n 's/^llvm //p' pins.txt)
+          [[ $GITHUB_REF_NAME == "v$version-"* ]]
+          cd out
+          [ "$(ls sable-llvm-$version-*.tar.xz | wc -l)" = 4 ]
+          sha256sum *.tar.xz | tee SHA256SUMS
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: out/*.tar.xz
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$GITHUB_REF_NAME" \
+            --notes "LLVM and lld $(sed -n 's/^llvm //p' pins.txt) as the library Sable's compiler loads. \`gh attestation verify <file> --repo $GITHUB_REPOSITORY\` says where a file was made." \
+            out/*.tar.xz out/SHA256SUMS
