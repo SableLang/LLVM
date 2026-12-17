@@ -5,7 +5,7 @@ name: Build
 # attestations of where they were made.
 on:
   push:
-    branches: [main]
+    branches: [master]
     tags: ['v*']
   pull_request:
   workflow_dispatch:
