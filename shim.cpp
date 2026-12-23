@@ -2,12 +2,15 @@
 #include "lld/Common/Driver.h"
 #include "llvm-c/TargetMachine.h"
 #include "llvm-c/Core.h"
+#include "llvm-c/DebugInfo.h"
+#include "llvm/IR/DIBuilder.h"
 #include "llvm/IR/Module.h"
 #include "llvm/LTO/LTO.h"
 #include "llvm/MC/TargetRegistry.h"
 #include "llvm/Passes/PassBuilder.h"
 #include "llvm/Plugins/PassPlugin.h"
 #include "llvm/Support/Caching.h"
+#include "llvm/Support/CrashRecoveryContext.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/Threading.h"
@@ -40,6 +43,47 @@ API LLVMTargetMachineRef SableLlvmTargetMachine(const char *triple, const char *
   TargetOptions o; o.FunctionSections = functionSections; o.DataSections = dataSections;
   return reinterpret_cast<LLVMTargetMachineRef>(target->createTargetMachine(t, cpu, features, o, Reloc::PIC_, std::nullopt,
       static_cast<CodeGenOptLevel>(level)));
+}
+
+// A target machine with every option clang 23 sets that LLVMTargetMachineOptions
+// has no setter for (docs/05 §5.8, stage 7). 'flags': 1 a section per function,
+// 2 per datum, 4 constructors in .init_array (UseInitArray; clang's
+// -fuse-init-array), 8 address-significance tables (EmitAddrsig; clang's
+// -faddrsig on ELF and COFF), 16 position-independent (else static). 'tuning':
+// llvm::DebuggerKind, 0 for the default (1 GDB, 2 LLDB, 3 SCE, 4 DBX), as
+// clang's -debugger-tuning. 'objectName': CodeView's S_OBJNAME (clang's
+// -object-file-name), none for "". CodeView's command line is left out, as
+// clang leaves it out by default (-gno-codeview-command-line).
+API LLVMTargetMachineRef SableLlvmTargetMachine2(const char *triple, const char *cpu, const char *features, int level, int flags,
+                                                int tuning, const char *objectName, char **error) {
+  std::string why; Triple t(triple);
+  const Target *target = TargetRegistry::lookupTarget(t, why);
+  if (!target) { *error = said(why); return nullptr; }
+  TargetOptions o;
+  // Each a bit field of one bit: given 'flags & 4' it would keep only its low bit, 0.
+  o.FunctionSections = (flags & 1) != 0; o.DataSections = (flags & 2) != 0;
+  o.UseInitArray = (flags & 4) != 0; o.EmitAddrsig = (flags & 8) != 0;
+  o.DebuggerTuning = static_cast<DebuggerKind>(tuning);
+  o.ObjectFilenameForDebug = objectName;
+  return reinterpret_cast<LLVMTargetMachineRef>(target->createTargetMachine(t, cpu, features, o,
+      (flags & 16) ? Reloc::PIC_ : Reloc::Static, std::nullopt, static_cast<CodeGenOptLevel>(level)));
+}
+
+// A function's subprogram as LLVMDIBuilderCreateFunction makes it (the same
+// parameters, in its order), that is a trampoline to the function named
+// 'target': DISubprogram's targetFuncName, DWARF's DW_AT_trampoline, which a
+// debugger steps through (a witness thunk, #1233). The C API takes no target,
+// and none can be set after: a subprogram with none is made without the
+// operand, and a definition's is distinct, so it cannot be replaced.
+API LLVMMetadataRef SableLlvmDIBuilderCreateTrampoline(LLVMDIBuilderRef builder, LLVMMetadataRef scope, const char *name, size_t nameLength,
+                                                       const char *linkageName, size_t linkageNameLength, LLVMMetadataRef file, unsigned line,
+                                                       LLVMMetadataRef type, LLVMBool isLocalToUnit, LLVMBool isDefinition, unsigned scopeLine,
+                                                       LLVMDIFlags flags, LLVMBool isOptimized, const char *target, size_t targetLength) {
+  DIBuilder *b = reinterpret_cast<DIBuilder *>(builder);
+  return wrap(b->createFunction(cast_or_null<DIScope>(unwrap(scope)), {name, nameLength}, {linkageName, linkageNameLength},
+      cast_or_null<DIFile>(unwrap(file)), line, cast_or_null<DISubroutineType>(unwrap(type)), scopeLine,
+      static_cast<DINode::DIFlags>(flags), DISubprogram::toSPFlags(isLocalToUnit, isDefinition, isOptimized), nullptr, nullptr,
+      nullptr, nullptr, StringRef(target, targetLength)));
 }
 
 // Runs 'passes' (none for "") and writes ThinLTO's bitcode, the summary with it.
@@ -104,7 +148,10 @@ API int SableLlvmThinLink(const char *const *inputs, int inputCount, const char 
 }
 
 // lld: 'args[0]' names the flavour (lld-link, ld.lld, ld64.lld, wasm-ld). What
-// it says is in 'output'. 'again' is whether it can be called another time.
+// it says is in 'output'. 'again' is whether it can be called another time:
+// not after a fatal error, which lld leaves by CrashRecoveryContext. That is
+// enabled for the link alone, as its handlers would take the program's own
+// signals; without it lld ends the process, what it said unread (#1646).
 // One link at a time: lld keeps its state in globals, and two at once crash.
 API int SableLlvmLink(const char *const *args, int count, int *again, char **output) {
   std::string text; raw_string_ostream os(text);
@@ -112,7 +159,9 @@ API int SableLlvmLink(const char *const *args, int count, int *again, char **out
                                     {lld::Darwin, &lld::macho::link}, {lld::Wasm, &lld::wasm::link}};
   static std::mutex one;
   std::lock_guard<std::mutex> held(one);
+  CrashRecoveryContext::Enable();
   lld::Result r = lld::lldMain(ArrayRef<const char *>(args, count), os, os, drivers);
+  CrashRecoveryContext::Disable();
   *again = r.canRunAgain; *output = said(os.str());
   return r.retCode;
 }

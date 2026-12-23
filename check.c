@@ -1,8 +1,11 @@
 /* check.c <library> <version>: whether a sable-llvm works on this host. It has
    every name of exports.txt; it optimises a function and makes objects of it
    for every target Sable has; its linkers link them, with ThinLTO and with
-   compressed debug sections too; a link that fails leaves the next one be; and
-   what it made for this host is loaded and called. Run in the repository. */
+   compressed debug sections too; a link that fails leaves the next one be; a
+   target machine is told what clang tells its own; a function's debug
+   information names what it forwards to; what it made for this host is loaded
+   and called; and lld's fatal errors are said and leave the process running.
+   Run in the repository. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -97,6 +100,71 @@ static void links(const char *line, const char *made) {
     printf("linked %s, %ld bytes\n", made, size_of(made));
 }
 
+static int holds(const char *path, const char *text) {
+    size_t length = strlen(text), size = (size_t)size_of(path), found = 0;
+    char *bytes = malloc(size);
+    FILE *file = fopen(path, "rb");
+    need(file && bytes && fread(bytes, 1, size, file) == size, "%s is not read", path);
+    fclose(file);
+    for (size_t i = 0; !found && i + length <= size; i++) found = !memcmp(bytes + i, text, length);
+    free(bytes);
+    return (int)found;
+}
+
+/* An ELF object made by the machine with clang's options (a section a function
+   and a datum, .init_array, address significance, position-independent) has a
+   constructor where the C library runs it, and the sections; one made without
+   the options has none of them. */
+static void options(void) {
+    static const char *const more = "@llvm.global_ctors = appending global [1 x {i32, ptr, ptr}] [{i32, ptr, ptr} {i32 65535, ptr @start, ptr null}]\n"
+                                    "@datum = global i32 7\ndefine void @start() {\n  store i32 8, ptr @datum\n  ret void\n}\n";
+    const char *triple = "x86_64-unknown-linux-gnu", *paths[] = {"out/plain.o", "out/options.o"};
+    for (int i = 0; i < 2; i++) {
+        char *error = 0;
+        void *machine = CALL(void *(*)(const char *, const char *, const char *, int, int, int, const char *, char **), "SableLlvmTargetMachine2",
+                             triple, "", "", 2, i ? 1 | 2 | 4 | 8 | 16 : 16, 2, "", &error);
+        need(machine, "no target machine with options: %s", error);
+        need(!CALL(int (*)(void *, void *, const char *, int, char **), "LLVMTargetMachineEmitToFile", machine, parse(triple, machine, more), paths[i], 1, &error),
+             "no object with options: %s", error);
+        need(holds(paths[i], ".init_array") == i && holds(paths[i], ".ctors") == !i, "%s has its constructor in the wrong section", paths[i]);
+        need(holds(paths[i], ".text.answer") == i, "%s: a section a function", paths[i]);
+        need(holds(paths[i], ".data.datum") == i, "%s: a section a datum", paths[i]);
+        need(holds(paths[i], ".llvm_addrsig") == i, "%s: address significance", paths[i]);
+    }
+    printf("a target machine takes its options\n");
+}
+
+/* 'answer' as a trampoline to 'times'. */
+static void trampoline(void) {
+    const char *triple = "x86_64-unknown-linux-gnu", *text;
+    void *module = parse(triple, machine_for(triple), "");
+    void *builder = CALL(P1, "LLVMCreateDIBuilder", module);
+    void *file = CALL(void *(*)(void *, const char *, size_t, const char *, size_t), "LLVMDIBuilderCreateFile", builder, "a.c", 3, "/", 1);
+    CALL(void *(*)(void *, int, void *, const char *, size_t, int, const char *, size_t, unsigned, const char *, size_t, int, unsigned, int, int,
+                   const char *, size_t, const char *, size_t),
+         "LLVMDIBuilderCreateCompileUnit", builder, 1, file, "check", 5, 0, "", 0, 0, "", 0, 1, 0, 0, 0, "", 0, "", 0);
+    void *type = CALL(void *(*)(void *, void *, void **, unsigned, int), "LLVMDIBuilderCreateSubroutineType", builder, file, 0, 0, 0);
+    void *made = CALL(void *(*)(void *, void *, const char *, size_t, const char *, size_t, void *, unsigned, void *, int, int, unsigned, int, int,
+                                const char *, size_t),
+                      "SableLlvmDIBuilderCreateTrampoline", builder, file, "answer", 6, "answer", 6, file, 1, type, 0, 1, 1, 0, 0, "times", 5);
+    need(made, "no trampoline");
+    CALL(V2, "LLVMSetSubprogram", CALL(void *(*)(void *, const char *), "LLVMGetNamedFunction", module, "answer"), made);
+    CALL(void (*)(void *), "LLVMDIBuilderFinalize", builder);
+    text = CALL(char *(*)(void *), "LLVMPrintModuleToString", module);
+    need(strstr(text, "targetFuncName: \"times\""), "a trampoline's target is not in:\n%s", text);
+    printf("a trampoline names its target\n");
+}
+
+/* Fatal to lld: a program with nowhere to start, whose subsystem it can't
+   tell. It says so and returns; whether it can be called again is its own. */
+static void fatal_error(void) {
+    const char *arguments[] = {"lld-link", "/nologo", "/out:out/none.exe", "out/coff-x64.o"};
+    char *output = 0;
+    int again = 1, code = CALL(int (*)(const char *const *, int, int *, char **), "SableLlvmLink", arguments, 4, &again, &output);
+    need(code != 0 && output && strstr(output, "error"), "exit %d of a link that can't be done, which says: %s", code, output);
+    printf("a fatal error is said (again: %d): %s\n", again, output);
+}
+
 static void call(const char *made) {
     void *library = open_library(made);
     need(library, "what was linked is not loaded: %s", why());
@@ -132,6 +200,8 @@ int main(int count, char **arguments) {
             CALL(V0, name, );
         }
 
+    options();
+    trampoline();
     object("x86_64-unknown-linux-gnu", "out/elf-x64.o", "");
     object("aarch64-unknown-linux-gnu", "out/elf-arm64.o", "");
     object("arm64-apple-macosx14.0.0", "out/macho-arm64.o", "");
@@ -180,6 +250,7 @@ int main(int count, char **arguments) {
 #else
     call("out/elf-x64.so");
 #endif
+    fatal_error();
     printf("ok\n");
     return 0;
 }

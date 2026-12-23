@@ -6,8 +6,11 @@ loads: `sable-llvm.so`, `.dylib` or `.dll`. It has
 - LLVM's C API, without its JIT and disassembler (`exports.txt`),
 - the X86, AArch64 and WebAssembly backends,
 - lld's four linkers, for ELF, Mach-O, COFF and WebAssembly,
-- `shim.cpp`, four functions for what the C API lacks: a target machine with
-  a section a function, ThinLTO's bitcode, its link, and lld.
+- `shim.cpp`, six functions for what the C API lacks: a target machine with
+  a section a function, one with the rest of what clang tells its own
+  (constructors in `.init_array`, address significance, the debugger), a
+  function's debug information that names what it forwards to, ThinLTO's
+  bitcode, its link, and lld.
 
 LLVM itself is not changed: this is no fork.
 
